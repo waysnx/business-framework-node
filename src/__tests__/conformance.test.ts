@@ -197,9 +197,24 @@ async function runValidation(input: Json) {
   const map = (sev: string) =>
     issues
       .filter((i) => i.severity === sev)
-      .map((i) => ({ ruleId: i.context.ruleId, field: i.context.field, code: i.code }));
+      .map((i) => ({ ruleId: i.context.ruleId, field: i.context.field ?? null, code: i.code }));
   const errors = map('error');
   return { status: errors.length === 0 ? 'passed' : 'failed', errors, warnings: map('warning') };
+}
+
+/**
+ * Application-style authorizer for the 'permission' fixtures. The runtime passes
+ * the business function definition in; this reads the declared permissions from
+ * it and allows only when the caller holds every declared permission.
+ */
+function permissionAuthorizer(callerPermissions: string[]): Authorizer {
+  return (_request, _context, definition) => {
+    const declared: string[] = (definition.authorizationRequirements?.permissions as string[] | undefined) ?? [];
+    const missing = declared.filter((p) => !callerPermissions.includes(p));
+    return missing.length === 0
+      ? AuthorizationDecisions.allow('fixture')
+      : AuthorizationDecisions.deny(`missing permission: ${missing.join(', ')}`);
+  };
 }
 
 function authorizerFor(mode: string): Authorizer | undefined {
@@ -226,8 +241,9 @@ async function runBusinessFunction(input: Json) {
     moduleId: input.function.module,
     domain: input.function.domain,
     capability: input.function.capability,
+    authorizationRequirements: { permissions: input.function.permissions ?? [] },
   });
-  const rt = new BusinessFunctionRuntime(def, undefined, undefined, authorizerFor(input.authorization));
+  const rt = new BusinessFunctionRuntime(def, undefined, undefined, input.authorization === 'permission' ? permissionAuthorizer(input.callerPermissions ?? []) : authorizerFor(input.authorization));
   // Muted only to keep test output clean; fixtures compare statuses, and
   // server-side reporting is covered by phase0-remediation.test.ts.
   rt.setErrorReporter(() => undefined);
