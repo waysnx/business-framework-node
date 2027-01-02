@@ -85,7 +85,17 @@ export class ValidationFramework {
     rule: any,
     request: any
   ): Promise<ValidationIssue | undefined> {
-    if (!rule) return undefined;
+    // WBF-04 (Platform Owner decision): a rule entry that is not an object
+    // (null, undefined or a primitive) is a malformed definition and fails closed.
+    if (rule === null || typeof rule !== 'object') {
+      return ValidationFramework.frameworkIssue(
+        validationId,
+        ruleId,
+        ValidationFramework.CODE_INVALID_RULE,
+        `Rule '${ruleId}' is not a valid rule definition`,
+        {}
+      );
+    }
 
     // Get rule metadata
     const ruleType = rule.type || 'custom';
@@ -179,7 +189,42 @@ export class ValidationFramework {
     const min = rule.min;
     const max = rule.max;
 
-    if (!field) return undefined;
+    // WBF-04: a range rule without a usable field is malformed and fails closed.
+    if (!ValidationFramework.isValidField(field)) {
+      return ValidationFramework.frameworkIssue(
+        validationId,
+        ruleId,
+        ValidationFramework.CODE_INVALID_RULE,
+        `Rule '${ruleId}' of type 'range' has no valid field`,
+        { ruleType: 'range' }
+      );
+    }
+
+    // WBF-04: a range rule needs at least one bound, and each bound that is
+    // supplied must be a number. Without this check the comparisons below are
+    // false for every value, so the rule would pass silently.
+    if (!ValidationFramework.isValidBounds(min, max)) {
+      return ValidationFramework.frameworkIssue(
+        validationId,
+        ruleId,
+        ValidationFramework.CODE_INVALID_RULE,
+        `Rule '${ruleId}' of type 'range' has no valid bounds`,
+        { ruleType: 'range', field }
+      );
+    }
+
+    // WBF-04 (D2): contradictory bounds (min > max) can never be satisfied, so the
+    // definition is malformed. This is always an error, never the rule's severity.
+    // Equal bounds are valid.
+    if (min !== undefined && max !== undefined && min > max) {
+      return ValidationFramework.frameworkIssue(
+        validationId,
+        ruleId,
+        ValidationFramework.CODE_INVALID_RULE,
+        `Rule '${ruleId}' of type 'range' has contradictory bounds (min is greater than max)`,
+        { ruleType: 'range', field }
+      );
+    }
 
     const value = this.getNestedValue(request, field);
     if (value === null || value === undefined) return undefined;
@@ -212,12 +257,32 @@ export class ValidationFramework {
     const field = rule.field;
     const pattern = rule.pattern;
 
-    if (!field || !pattern) return undefined;
+    // WBF-04: a format rule without a usable field or a compilable pattern is
+    // malformed. The check runs before the value lookup, so it does not depend
+    // on the data and does not touch the open missing-value semantics.
+    if (!ValidationFramework.isValidField(field)) {
+      return ValidationFramework.frameworkIssue(
+        validationId,
+        ruleId,
+        ValidationFramework.CODE_INVALID_RULE,
+        `Rule '${ruleId}' of type 'format' has no valid field`,
+        { ruleType: 'format' }
+      );
+    }
+    const regex = ValidationFramework.compilePattern(pattern);
+    if (!regex) {
+      return ValidationFramework.frameworkIssue(
+        validationId,
+        ruleId,
+        ValidationFramework.CODE_INVALID_RULE,
+        `Rule '${ruleId}' of type 'format' has no valid pattern`,
+        { ruleType: 'format', field }
+      );
+    }
 
     const value = this.getNestedValue(request, field);
     if (value === null || value === undefined) return undefined;
 
-    const regex = new RegExp(pattern);
     if (!regex.test(String(value))) {
       return new ValidationIssue({
         validationId: validationId,
@@ -272,6 +337,39 @@ export class ValidationFramework {
     if (typeof value === 'string' && value.trim() === '') return true;
     if (Array.isArray(value) && value.length === 0) return true;
     return false;
+  }
+
+  /** WBF-04: a field path is usable only as a non-empty, non-blank string. */
+  private static isValidField(field: unknown): field is string {
+    return typeof field === 'string' && field.trim() !== '';
+  }
+
+  /**
+   * WBF-04 (D1): a range rule has at least one bound, and each supplied bound is
+   * a finite number. Null, strings, objects, booleans, NaN, and positive and
+   * negative Infinity are rejected. An unbounded side is expressed by omitting
+   * its key, which keeps the definition JSON-safe.
+   */
+  private static isValidBounds(min: unknown, max: unknown): boolean {
+    const isNumberBound = (bound: unknown): boolean =>
+      typeof bound === 'number' && Number.isFinite(bound);
+    if (min === undefined && max === undefined) return false;
+    if (min !== undefined && !isNumberBound(min)) return false;
+    if (max !== undefined && !isNumberBound(max)) return false;
+    return true;
+  }
+
+  /**
+   * WBF-04: a format pattern is usable only as a non-empty string that compiles.
+   * Returns undefined for anything else, which the caller reports as INVALID_RULE.
+   */
+  private static compilePattern(pattern: unknown): RegExp | undefined {
+    if (typeof pattern !== 'string' || pattern === '') return undefined;
+    try {
+      return new RegExp(pattern);
+    } catch {
+      return undefined;
+    }
   }
 
   /**
