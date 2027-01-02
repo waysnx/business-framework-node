@@ -1,14 +1,9 @@
-# WBF cross-runtime conformance (ADR-0008, approved 2026-11-01).
+# WBF cross-runtime conformance, manual run (ADR-0008).
 #
-# Status: PREPARED, NOT ACTIVE. Manual trigger only.
-# Activation is pending until the Core fixtures are committed and the tag
-# conformance-v0.1.0 exists in waysnx/waysnx-business-framework. To activate,
-# add push/pull_request triggers (same branches as ci.yml). Until the tag
-# exists a manual run fails at the Core checkout step, which is intended.
-#
-# WBF_CONFORMANCE_REQUIRED=1 turns a missing or misconfigured Core checkout
-# into a hard "CONFIGURATION ERROR" failure instead of a skip. Any failing
-# fixture or suite-integrity problem fails the job.
+# Runs the same Core conformance baseline as ci.yml (suite 0.2.0, 36 fixtures),
+# in the same mandatory mode: a missing or incorrect Core checkout, a skipped or
+# todo test, a failed fixture, or an invalid report fails the job. Keep
+# WBF_CORE_COMMIT and the verification scripts identical to ci.yml.
 name: WBF Conformance
 
 on:
@@ -22,57 +17,136 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  WBF_CONFORMANCE_REF: conformance-v0.1.0
+  # WBF Core conformance baseline. Annotated tag conformance-v0.2.0 (object
+  # 038d0f91b511767794f461cc01dbd429be1aeb57) peels to this commit.
+  # Keep identical to ci.yml.
+  WBF_CORE_COMMIT: 68be96acd84150b26e7b29f39db928b7d80f9429
   WBF_CONFORMANCE_REQUIRED: '1'
   WBF_CONFORMANCE_FIXTURES: ${{ github.workspace }}/wbf-core/tests/conformance/fixtures
   WBF_CONFORMANCE_REPORT: ${{ github.workspace }}/conformance-report-node.json
 
 jobs:
   conformance:
-    name: Conformance (suite conformance-v0.1.0)
+    name: Conformance (suite 0.2.0)
     runs-on: ubuntu-latest
+
     steps:
       - name: Checkout
-        # Pinned to v4.0.0 (commit 11d5960, released 2024-07-16)
-        # Immutable SHA: pinned for reproducibility and supply-chain attack prevention
-        uses: actions/checkout@11d5960386772fe2a3bac13c20a58ce9e710ee99
+        # actions/checkout v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
 
-      - name: Checkout WBF Core fixtures (pinned)
-        # Pinned to v4.0.0 (commit 11d5960, released 2024-07-16)
-        # Immutable SHA: pinned for reproducibility
-        uses: actions/checkout@11d5960386772fe2a3bac13c20a58ce9e710ee99
+      - name: Checkout WBF Core (conformance baseline)
+        # actions/checkout v7. Public repository, so the default token is not needed.
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: waysnx/waysnx-business-framework
-          ref: ${{ env.WBF_CONFORMANCE_REF }}
+          ref: ${{ env.WBF_CORE_COMMIT }}
           path: wbf-core
-
-      - name: Verify Core checkout
-        run: |
-          test -f "$WBF_CONFORMANCE_FIXTURES/../suite.json" || {
-            echo "::error::CONFIGURATION ERROR: suite.json not found next to $WBF_CONFORMANCE_FIXTURES (ref $WBF_CONFORMANCE_REF)"
-            exit 1
-          }
+          fetch-depth: 1
+          persist-credentials: false
 
       - name: Setup Node.js
-        # Pinned to v4.0.0 (commit 49933ea, released 2024-04-02)
-        # Immutable SHA: pinned for reproducibility
-        uses: actions/setup-node@49933eaadcbb3b5c9c39f3cafa174c4c2da2a5eb
+        # actions/setup-node v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 20
           cache: npm
+
+      - name: Verify Core commit and suite 0.2.0 baseline
+        shell: bash
+        run: |
+          set -euo pipefail
+          actual="$(git -C wbf-core rev-parse HEAD)"
+          if [ "$actual" != "$WBF_CORE_COMMIT" ]; then
+            echo "::error::Core checkout is $actual, expected $WBF_CORE_COMMIT"
+            exit 1
+          fi
+          suite="$WBF_CONFORMANCE_FIXTURES/../suite.json"
+          if [ ! -f "$suite" ]; then
+            echo "::error::Core suite manifest not found at $suite"
+            exit 1
+          fi
+          node <<'JS'
+          const fs = require('fs');
+          const path = require('path');
+          const suite = JSON.parse(fs.readFileSync(path.join(process.env.WBF_CONFORMANCE_FIXTURES, '..', 'suite.json'), 'utf8'));
+          const listed = Object.values(suite.contracts).reduce((n, spec) => n + spec.fixtureIds.length, 0);
+          if (suite.suiteVersion !== '0.2.0' || suite.fixtureCount !== 36 || listed !== 36) {
+            console.log(`::error::Core suite is ${suite.suiteVersion} with fixtureCount ${suite.fixtureCount} and ${listed} listed IDs; expected 0.2.0 with 36`);
+            process.exit(1);
+          }
+          console.log('Core suite 0.2.0 with 36 fixtures verified');
+          JS
 
       - name: Install dependencies
         run: npm ci
 
       - name: Run conformance suite
-        run: npx jest src/__tests__/conformance.test.ts
+        run: npm test -- --json --outputFile=jest-results.json src/__tests__/conformance.test.ts
+
+      - name: Assert no skipped or incomplete tests and all conformance tests passed
+        shell: bash
+        run: |
+          set -euo pipefail
+          node <<'JS'
+          const fs = require('fs');
+          const r = JSON.parse(fs.readFileSync('jest-results.json', 'utf8'));
+          const problems = [];
+          if (!r.success) problems.push('jest run was not successful');
+          if (r.numPendingTests !== 0) problems.push(`${r.numPendingTests} skipped (pending) test(s)`);
+          if (r.numTodoTests !== 0) problems.push(`${r.numTodoTests} todo test(s)`);
+          const conf = r.testResults.find((t) => t.name.replace(/\\/g, '/').endsWith('src/__tests__/conformance.test.ts'));
+          if (!conf) {
+            problems.push('conformance test file did not run');
+          } else {
+            const res = conf.assertionResults;
+            if (res.length !== 37) problems.push(`conformance file ran ${res.length} tests, expected 37 (integrity + 36 fixtures)`);
+            const bad = res.filter((a) => a.status !== 'passed');
+            if (bad.length > 0) problems.push(`${bad.length} conformance test(s) not passed: ` + bad.map((a) => `${a.status}: ${a.title}`).join('; '));
+          }
+          if (problems.length > 0) {
+            for (const p of problems) console.log(`::error::${p}`);
+            process.exit(1);
+          }
+          console.log('Jest run: 0 skipped, 0 todo; conformance 37 of 37 passed');
+          JS
+
+      - name: Assert all 36 conformance fixtures passed
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ ! -f "$WBF_CONFORMANCE_REPORT" ]; then
+            echo "::error::Conformance report was not written to $WBF_CONFORMANCE_REPORT"
+            exit 1
+          fi
+          node <<'JS'
+          const fs = require('fs');
+          const r = JSON.parse(fs.readFileSync(process.env.WBF_CONFORMANCE_REPORT, 'utf8'));
+          const ids = (r.results || []).map((x) => x.id);
+          const problems = [];
+          if (r.runtime !== 'node') problems.push(`runtime is '${r.runtime}', expected 'node'`);
+          if (r.suiteVersion !== '0.2.0') problems.push(`suiteVersion is '${r.suiteVersion}', expected '0.2.0'`);
+          if (r.total !== 36) problems.push(`total is ${r.total}, expected 36`);
+          if (r.passed !== 36) problems.push(`passed is ${r.passed}, expected 36`);
+          if (r.failed !== 0) problems.push(`failed is ${r.failed}, expected 0`);
+          if (!Array.isArray(r.integrityProblems) || r.integrityProblems.length !== 0) problems.push('integrityProblems is not empty');
+          if (ids.length !== 36) problems.push(`${ids.length} result rows, expected 36`);
+          if (new Set(ids).size !== ids.length) problems.push('duplicate fixture IDs in report');
+          if ((r.results || []).some((x) => x.outcome !== 'pass')) problems.push('at least one result outcome is not pass');
+          if (problems.length > 0) {
+            for (const p of problems) console.log(`::error::Conformance report: ${p}`);
+            process.exit(1);
+          }
+          console.log('Conformance report confirms 36 of 36 fixtures passed');
+          JS
 
       - name: Upload conformance report
         if: always()
-        # Pinned to v4.0.0 (commit 3c51c3a, released 2024-11-21)
-        # Immutable SHA: pinned for reproducibility
-        uses: actions/upload-artifact@3c51c3ac9657c1e591411f868e5d78dd9e2e50d5
+        # actions/upload-artifact v4.6.2
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: conformance-report-node
-          path: conformance-report-node.json
+          path: ${{ env.WBF_CONFORMANCE_REPORT }}
           if-no-files-found: warn
