@@ -4,6 +4,7 @@
  */
 
 import { CLIResult, ParsedArgs } from '../index';
+import { version } from '../../version';
 
 export async function doctor(parsed: ParsedArgs): Promise<CLIResult> {
   const checks: Array<{ name: string; status: 'ok' | 'warn' | 'error'; message: string }> = [];
@@ -22,7 +23,7 @@ export async function doctor(parsed: ParsedArgs): Promise<CLIResult> {
     checks.push({
       name: 'WBF Package',
       status: 'ok',
-      message: 'v0.4.0',
+      message: `v${version}`,
     });
 
     // Check TypeScript

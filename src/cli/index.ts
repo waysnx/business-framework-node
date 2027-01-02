@@ -10,6 +10,7 @@ import { show } from './commands/show';
 import { make } from './commands/make';
 import { register } from './commands/register';
 import { createdemo } from './commands/createdemo';
+import { version } from '../version';
 
 export interface CLIResult {
   success: boolean;
@@ -124,7 +125,7 @@ Documentation:
 }
 
 function getVersionText(): string {
-  return `WaysNX Business Framework (WBF) v0.4.0`;
+  return `WaysNX Business Framework (WBF) v${version}`;
 }
 
 export { parseArgs };
