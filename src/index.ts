@@ -18,5 +18,5 @@ export * from './errors';
 // Phase 2: Runtime
 export * from './runtime';
 
-// Version
-export const version = '0.1.0';
+// Version (read from package.json; see src/version.ts)
+export { version } from './version';

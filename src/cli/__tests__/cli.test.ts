@@ -8,6 +8,13 @@ import { list } from '../commands/list';
 import { show } from '../commands/show';
 import { make } from '../commands/make';
 import { register } from '../commands/register';
+import * as fs from 'fs';
+import * as path from 'path';
+
+/** Version as declared in the package's own package.json (single source of truth). */
+function packageVersion(): string {
+  return JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', '..', 'package.json'), 'utf8')).version;
+}
 
 describe('CLI - parseArgs', () => {
   test('should parse help flag', () => {
@@ -271,13 +278,13 @@ describe('CLI - main router', () => {
   test('should show version for --version flag', async () => {
     const result = await main(['--version']);
     expect(result.success).toBe(true);
-    expect(result.output).toContain('v0.4.0');
+    expect(result.output).toContain(`v${packageVersion()}`);
   });
 
   test('should show version for -v flag', async () => {
     const result = await main(['-v']);
     expect(result.success).toBe(true);
-    expect(result.output).toContain('v0.4.0');
+    expect(result.output).toContain(`v${packageVersion()}`);
   });
 
   test('should show help for empty arguments', async () => {
